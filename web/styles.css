@@ -71,7 +71,6 @@ button.icon { padding: 3px 7px; font-size: .85rem; }
 .row.end { justify-content: flex-end; }
 .row input { flex: 1; min-width: 120px; width: auto; }
 
-/* ---------- layout ---------- */
 .topbar {
   display: flex; justify-content: space-between; align-items: center; gap: 16px;
   padding: 14px 20px; background: var(--surface); border-bottom: 1px solid var(--line);
@@ -105,6 +104,8 @@ details.card[open] > summary { margin-bottom: 8px; }
 }
 .drop-zone:hover, .drop-zone.is-over { border-color: var(--accent); background: var(--accent-soft); }
 #source-status.is-error, .error-text { color: var(--danger); }
+.save-warning { margin: 0 16px 12px; padding: 8px 12px; border: 1px solid var(--danger); border-radius: 8px; color: var(--danger); font-size: .9rem; }
+.save-warning[hidden] { display: none; }
 
 .segmented { display: grid; grid-template-columns: repeat(5, 1fr); gap: 4px; }
 .segmented button { padding: 6px 0; font-size: .85rem; }
@@ -125,7 +126,6 @@ details.card[open] > summary { margin-bottom: 8px; }
 .preset-list li { display: flex; gap: 6px; align-items: center; }
 .preset-list span { flex: 1; overflow: hidden; text-overflow: ellipsis; }
 
-/* ---------- board ---------- */
 .empty { background: var(--surface); border: 1px dashed var(--line-strong); border-radius: 12px; padding: 48px 24px; text-align: center; color: var(--muted); }
 .empty h2 { color: var(--text); margin-bottom: 6px; }
 
@@ -202,7 +202,6 @@ button.link { padding: 0; border: 0; background: none; color: var(--accent); tex
 .note-row td { font-style: italic; white-space: pre-wrap; }
 .print-only { display: none; }
 
-/* ---------- dialogs ---------- */
 dialog {
   width: min(640px, calc(100vw - 32px)); max-height: calc(100vh - 32px); padding: 0;
   border: 1px solid var(--line-strong); border-radius: 12px; background: var(--surface); color: var(--text);
@@ -215,19 +214,17 @@ dialog::backdrop { background: rgb(0 0 0 / .5); }
 .dialog-body ol, .dialog-body ul { padding-left: 20px; }
 .dialog-body li { margin: 4px 0; }
 
-/* ---------- responsive ---------- */
 @media (max-width: 900px) {
   .layout { grid-template-columns: 1fr; padding: 12px 16px 32px; }
   .setup { position: static; max-height: none; }
   .stat.wide { grid-column: auto; }
 }
 
-/* ---------- print: one compact landscape sheet for the floor ---------- */
 @media print {
   @page { size: landscape; margin: .25in; }
   :root { --text: #000; --line: #bbb; --line-strong: #666; --job-alt: #f1f1f1; color-scheme: light; }
   body { background: #fff; color: #000; font-size: 8pt; }
-  .topbar, .setup, .toolbar, .checks, .screen-only, dialog, .hint { display: none !important; }
+  .topbar, .setup, .toolbar, .checks, .screen-only, dialog, .hint, .start-note, .summary { display: none !important; }
   .print-only { display: revert; }
   tr.print-only { display: table-row !important; }
   .layout { display: block; padding: 0; }

@@ -1,5 +1,3 @@
-# Build from this folder:   EZDES_DATA_DIR=/path/to/workbooks docker compose up -d --build
-# To use the published image instead, see zima-compose.yml.
 services:
   ezdes:
     build: .

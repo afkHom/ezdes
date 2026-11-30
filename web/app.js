@@ -1,7 +1,3 @@
-/*
- * EZDES UI. Holds state, wires controls, and renders whatever EzdesEngine.buildSchedule returns.
- * No scheduling logic lives here.
- */
 (function () {
   'use strict';
 
@@ -19,52 +15,49 @@
 
   const DEFAULT_SETTINGS = {
     day: 'Monday', shiftHours: 8, startTime: '07:00', setupMinutes: 0, speedChangeMinutes: 2,
-    fillShift: true, jobLimit: 7, dueWeight: 'normal', runningWeight: 'auto',
+    fillShift: true, jobLimit: 7, dueWeight: 'normal', dateOrder: 'auto', runningWeight: 'auto',
     clearDownPercent: 100, clearUpPercent: 50, lineLength: '', corePitch: '',
-    breakMinutes: 0, imageChangeMinutes: 10, runOn: false, printActuals: false,
+    breakMinutes: 0, breakAfterHours: '', imageChangeMinutes: 10, runOn: false, printActuals: false,
   };
   const copyRules = (rules) => rules.map((r) => ({ ...r }));
-  // Keys typed by the user never become object-prototype names.
-  const SAFE_KEY = (k) => typeof k === 'string' && !['__proto__', 'constructor', 'prototype'].includes(k);
+
   const SCORE_RANKS = [['0.5', 'h'], ['1', '1'], ['2', '2'], ['3', '3'], ['4', '4']];
-  /** A full, editable copy of the day-score table: saved values where valid, defaults elsewhere. */
+
   const copyScores = (saved) => Object.fromEntries(E.DAYS.map((day) => [day, Object.fromEntries(SCORE_RANKS.map(([rank]) => {
     const v = Number(saved?.[day]?.[rank]);
     return [rank, saved?.[day]?.[rank] !== '' && saved?.[day]?.[rank] != null && Number.isFinite(v) ? v : E.DEFAULT_DAY_SCORES[day][rank]];
   }))]));
-  /** Settings as restored from storage or a preset: the per-shift fields always start fresh. */
+
   const freshSettings = (saved) => {
     const s = { ...DEFAULT_SETTINGS, ...(saved || {}) };
-    return { ...s, planDate: nextDateFor(s.day), runningWeight: 'auto', rules: copyRules(s.rules || E.DEFAULT_RULES), dayScores: copyScores(s.dayScores), speedChangeMatrix: s.speedChangeMatrix && typeof s.speedChangeMatrix === 'object' ? JSON.parse(JSON.stringify(s.speedChangeMatrix)) : {} };
+    return { ...s, planDate: nextDateFor(s.day), runningWeight: 'auto', rules: copyRules(s.rules || E.DEFAULT_RULES), dayScores: copyScores(s.dayScores) };
   };
 
   const isoDate = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 
-  /** The next date (today included) that falls on the given weekday name. */
   function nextDateFor(dayName) {
     const today = new Date();
-    const target = E.DAYS.indexOf(dayName) + 1; // Monday = 1, like Date#getDay
+    const target = E.DAYS.indexOf(dayName) + 1;
     const d = new Date(today.getFullYear(), today.getMonth(), today.getDate() + ((target - today.getDay() + 7) % 7));
     return isoDate(d);
   }
 
   function weekdayOf(iso) {
     const [y, m, d] = iso.split('-').map(Number);
-    return E.DAYS[new Date(y, m - 1, d).getDay() - 1] ?? null; // null for weekends
+    return E.DAYS[new Date(y, m - 1, d).getDay() - 1] ?? null;
   }
 
   const store = Store.load();
   const state = {
-    // The production date and "on the machine now" are never restored from storage: they would be
-    // stale. The date follows the chosen day; the machine defaults to where the previous plan ended.
+
     settings: freshSettings(store.settings),
     workbook: null,
     fileName: '',
     sheetName: '',
-    sheet: null,           // { headerRow, headers, records }
+    sheet: null,
     mapping: { copper: '', wo: '', tn: '', cores: '' },
     lines: [],
-    manualOrder: null,     // line uids, or null for automatic order
+    manualOrder: null,
     result: null,
     history: [],
     future: [],
@@ -73,7 +66,13 @@
   };
 
   const savedSettings = () => { const { planDate, runningWeight, ...rest } = state.settings; return JSON.parse(JSON.stringify(rest)); };
-  const persist = debounce(() => { store.settings = savedSettings(); Store.save(store); }, 250);
+  function saveStore() {
+    const ok = Store.save(store);
+    const warning = $('#save-warning');
+    if (warning) warning.hidden = ok;
+    return ok;
+  }
+  const persist = debounce(() => { store.settings = savedSettings(); saveStore(); }, 250);
   const orderKey = () => `${state.fileName}::${state.sheetName}`;
   const headerSignature = () => state.sheet.headers.join('\u0001');
 
@@ -83,14 +82,8 @@
     el.classList.toggle('is-error', isError);
   }
 
-  /* ---------- schedule ---------- */
-
   const MAX_PLAN_ENDS = 30;
 
-  /**
-   * What is on the machine when this shift starts. "auto" means where the latest earlier plan in this
-   * browser ended, which is right whenever the previous plan was followed.
-   */
   function startingWeight() {
     const s = state.settings;
     if (s.runningWeight !== 'auto') return { weight: s.runningWeight, source: s.runningWeight ? 'manual' : 'cold' };
@@ -98,10 +91,11 @@
     return earlier ? { weight: store.planEnds[earlier], source: 'previous', date: earlier } : { weight: '', source: 'none' };
   }
 
-  /** Remembers the weight each production date's plan ends on, for the next day's starting point. */
   function recordPlanEnd(result) {
     const last = result.lines.at(-1);
     if (!last || !state.settings.planDate) return;
+
+    if (state.settings.planDate > isoDate(new Date())) return;
     store.planEnds = store.planEnds || {};
     if (store.planEnds[state.settings.planDate] === last.heavy) return;
     store.planEnds[state.settings.planDate] = last.heavy;
@@ -126,48 +120,69 @@
   const recomputeSoon = debounce(recompute, 150);
 
   function rebuildLines() {
-    state.lines = state.sheet ? E.buildLines(state.sheet.records, state.mapping) : [];
+    state.lines = state.sheet ? E.buildLines(state.sheet.records, state.mapping, { dateOrder: state.settings.dateOrder, today: isoDate(new Date()) }) : [];
     markSeen(state.lines);
     recompute();
   }
 
   const SEEN_KEEP_DAYS = 120;
 
-  /**
-   * Remembers the first day each job showed up in a workbook, so jobs that keep getting left out
-   * earn waiting points. Jobs gone from the workbooks for months are forgotten.
-   */
+  function moveLegacyIds(lines) {
+    const current = new Set(lines.map((l) => l.uid));
+    const moves = lines.filter((l) => l.legacyUid && !current.has(l.legacyUid) && l.legacyUid !== l.uid);
+    if (!moves.length) return false;
+    let changed = false;
+    store.done = store.done && typeof store.done === 'object' ? store.done : {};
+    const remap = (list) => (Array.isArray(list) ? list.map((u) => { const m = moves.find((x) => x.legacyUid === u); return m ? m.uid : u; }) : list);
+    for (const { legacyUid, uid } of moves) {
+      if (store.done[legacyUid] && !store.done[uid]) { store.done[uid] = store.done[legacyUid]; delete store.done[legacyUid]; changed = true; }
+      if (store.actuals && store.actuals[legacyUid] && !store.actuals[uid]) { store.actuals[uid] = store.actuals[legacyUid]; delete store.actuals[legacyUid]; changed = true; }
+    }
+    const image = remap(store.bottomImage);
+    if (JSON.stringify(image) !== JSON.stringify(store.bottomImage)) { store.bottomImage = image; changed = true; }
+    for (const key of Object.keys(store.orders || {})) {
+      const next = remap(store.orders[key]);
+      if (JSON.stringify(next) !== JSON.stringify(store.orders[key])) { store.orders[key] = next; changed = true; }
+    }
+    const order = remap(state.manualOrder);
+    if (JSON.stringify(order) !== JSON.stringify(state.manualOrder)) { state.manualOrder = order; changed = true; }
+    return changed;
+  }
+
   function markSeen(lines) {
     if (!lines.length) return;
-    if (!store.firstSeen || typeof store.firstSeen !== 'object') store.firstSeen = {}; // older store.js still cached
+    if (!store.firstSeen || typeof store.firstSeen !== 'object') store.firstSeen = {};
     const today = isoDate(new Date());
     const current = new Set(lines.map((l) => l.job));
     let changed = false;
     for (const job of current) {
       if (!store.firstSeen[job]) { store.firstSeen[job] = today; changed = true; }
     }
+    if (moveLegacyIds(lines)) changed = true;
     const cutoff = isoDate(new Date(Date.now() - SEEN_KEEP_DAYS * 86400000));
     for (const [job, day] of Object.entries(store.firstSeen)) {
       if (!current.has(job) && day < cutoff) { delete store.firstSeen[job]; changed = true; }
     }
-    // Done ticks follow a core by uid; those for cores gone from the workbooks for months are forgotten.
+
     store.done = store.done && typeof store.done === 'object' ? store.done : {};
     const uids = new Set(lines.map((l) => l.uid));
     for (const [uid, day] of Object.entries(store.done)) {
       if (!uids.has(uid) && day < cutoff) { delete store.done[uid]; changed = true; }
     }
-    if (changed) Store.save(store);
+    store.actuals = store.actuals && typeof store.actuals === 'object' ? store.actuals : {};
+    for (const [uid, a] of Object.entries(store.actuals)) {
+      if (!a || !store.done[uid] || (a.doneDate && a.doneDate < cutoff)) { delete store.actuals[uid]; changed = true; }
+    }
+    if (changed) saveStore();
   }
 
-  /* ---------- undo / redo for plan edits (order, pins, notes, bottom image) ---------- */
-
   const snapshot = () => JSON.stringify({
-    pins: store.pins, bottomImage: store.bottomImage, notes: store.notes, done: store.done, manualOrder: state.manualOrder,
+    pins: store.pins, bottomImage: store.bottomImage, notes: store.notes, done: store.done, actuals: store.actuals, manualOrder: state.manualOrder,
   });
 
   function restore(json) {
     const s = JSON.parse(json);
-    Object.assign(store, { pins: s.pins, bottomImage: s.bottomImage, notes: s.notes, done: s.done || {} });
+    Object.assign(store, { pins: s.pins, bottomImage: s.bottomImage, notes: s.notes, done: s.done || {}, actuals: s.actuals || {} });
     setManualOrder(s.manualOrder);
   }
 
@@ -180,7 +195,6 @@
     recompute();
   }
 
-  /** Every plan edit goes through here so it is undoable, saved, and re-rendered. */
   function commit(mutate) {
     state.history.push(snapshot());
     if (state.history.length > 50) state.history.shift();
@@ -200,8 +214,6 @@
     state.history.push(snapshot());
     restore(state.future.pop());
   }
-
-  /* ---------- job moves ---------- */
 
   function moveJob(sourceJob, targetJob, after) {
     if (!state.result || !sourceJob || !targetJob || sourceJob === targetJob) return;
@@ -228,15 +240,15 @@
     row?.focus();
   }
 
-  /* ---------- workbook loading ---------- */
-
-  // Converting a sheet to rows is the slowest part of loading; each sheet is converted once per workbook.
   const matrixCache = new Map();
   function readMatrix(name) {
     if (matrixCache.has(name)) return matrixCache.get(name);
     const ws = state.workbook.Sheets[name];
     const offset = ws['!ref'] ? XLSX.utils.decode_range(ws['!ref']).s.r : 0;
-    const read = { matrix: XLSX.utils.sheet_to_json(ws, { header: 1, defval: '', raw: false }), offset };
+
+    const hidden = new Set();
+    (ws['!rows'] || []).forEach((r, i) => { if (r && r.hidden) hidden.add(i + 1); });
+    const read = { matrix: XLSX.utils.sheet_to_json(ws, { header: 1, defval: '', raw: false }), offset, hidden };
     matrixCache.set(name, read);
     return read;
   }
@@ -247,8 +259,8 @@
       return;
     }
     try {
-      // Only cell values are used: skip formulas' HTML, styles and macros to keep parsing minimal.
-      state.workbook = XLSX.read(buffer, { type: 'array', cellHTML: false, cellStyles: false, bookVBA: false });
+
+      state.workbook = XLSX.read(buffer, { type: 'array', cellHTML: false, cellStyles: true, bookVBA: false });
     } catch (error) {
       setStatus(`Could not read ${fileName}: ${error.message}`, true);
       return;
@@ -258,7 +270,7 @@
     const names = state.workbook.SheetNames;
     $('#sheet').innerHTML = names.map((n) => `<option value="${esc(n)}">${esc(n)}</option>`).join('');
     $('#sheet-row').hidden = names.length < 2;
-    // Open the first sheet that actually has a Copperweight header, not just the first sheet.
+
     const usable = names.find((n) => { const { matrix } = readMatrix(n); return E.parseSheet(matrix); });
     selectSheet(usable ?? names[0]);
   }
@@ -266,8 +278,14 @@
   function selectSheet(name) {
     state.sheetName = name;
     $('#sheet').value = name;
-    const { matrix, offset } = readMatrix(name);
+    const { matrix, offset, hidden } = readMatrix(name);
     state.sheet = E.parseSheet(matrix, offset);
+    state.hiddenRows = 0;
+    if (state.sheet && hidden.size) {
+      const before = state.sheet.records.length;
+      state.sheet.records = state.sheet.records.filter((r) => !hidden.has(r.sheetRow));
+      state.hiddenRows = before - state.sheet.records.length;
+    }
     state.history = [];
     state.future = [];
 
@@ -282,11 +300,12 @@
     const auto = E.autoMap(state.sheet.headers);
     state.mapping = {};
     for (const key of Object.keys(E.FIELDS)) {
-      state.mapping[key] = state.sheet.headers.includes(remembered[key]) ? remembered[key] : auto[key];
+
+      state.mapping[key] = remembered[key] === '' && key !== 'copper' ? '' : (state.sheet.headers.includes(remembered[key]) ? remembered[key] : auto[key]);
     }
     state.manualOrder = store.orders[orderKey()] || null;
     renderMapping();
-    setStatus(`${state.fileName} · ${name}: ${plural(state.sheet.records.length, 'line')}, headers on row ${state.sheet.headerRow}.`);
+    setStatus(`${state.fileName} · ${name}: ${plural(state.sheet.records.length, 'line')}, headers on row ${state.sheet.headerRow}.${state.hiddenRows ? ` ${plural(state.hiddenRows, 'hidden row')} skipped.` : ''}`);
     rebuildLines();
   }
 
@@ -303,7 +322,6 @@
       .catch((error) => setStatus(`Could not read ${file.name}: ${error.message}`, true));
   }
 
-  /* Shared-folder support is only available when served by server.py. */
   async function detectServer() {
     if (!location.protocol.startsWith('http')) return;
     try {
@@ -318,7 +336,7 @@
         ? `Newest: ${latest.name} (${new Date(latest.modified * 1000).toLocaleString()})`
         : 'The shared folder has no workbooks yet.';
     } catch {
-      /* Not running behind the EZDES server — local file picking still works. */
+
     }
   }
 
@@ -335,8 +353,6 @@
       setStatus(`Could not load ${name}: ${error.message}`, true);
     }
   }
-
-  /* ---------- rendering: setup panel ---------- */
 
   function renderMapping() {
     $('#mapping-card').hidden = !state.sheet;
@@ -366,7 +382,7 @@
   }
 
   function renderRules() {
-    // With a measured line length or core pitch, those columns are computed from the speed instead.
+
     const resolved = new Map(E.resolveRules(state.settings).map((r) => [r.weight, r]));
     const fmt = (n) => (Number.isFinite(n) ? Number(n.toFixed(1)) : '');
     $('#rules').innerHTML = state.settings.rules.map((r, i) => {
@@ -385,29 +401,15 @@
       </tr>`;
     }).join('');
     renderRunningWeight();
-    renderSpeedMatrix();
   }
 
-  /** "On the machine now" offers the weights that have rules; a weight that disappears falls back to cold start. */
   function renderRunningWeight() {
     const weights = [...new Set(state.settings.rules.map((r) => String(r.weight ?? '').trim().toLowerCase()).filter(Boolean))];
     const value = state.settings.runningWeight;
     if (value !== 'auto' && value !== '' && !weights.includes(value)) state.settings.runningWeight = 'auto';
-    $('#runningWeight').innerHTML = `<option value="auto" title="Where the latest earlier plan in this browser ended">Auto (previous plan)</option>
+    $('#runningWeight').innerHTML = `<option value="auto" title="Where the latest earlier plan in this browser ended (plans for days still to come are not counted)">Auto (previous plan)</option>
       <option value="">Nothing (cold start)</option>${weights.map((w) => `<option value="${esc(w)}">${esc(w)}</option>`).join('')}`;
     $('#runningWeight').value = state.settings.runningWeight;
-  }
-
-  /** From -> to grid of speed-setting-change minutes by weight; blank cells use the single default. */
-  function renderSpeedMatrix() {
-    const weights = E.resolveRules(state.settings).map((r) => r.weight);
-    const m = state.settings.speedChangeMatrix || {};
-    const def = state.settings.speedChangeMinutes;
-    $('#speed-matrix').innerHTML = `
-      <thead><tr><th>From \u2193 to \u2192</th>${weights.map((w) => `<th>${esc(w)}</th>`).join('')}</tr></thead>
-      <tbody>${weights.map((from) => `<tr><th scope="row">${esc(from)}</th>${weights.map((to) => from === to ? '<td class="hint">\u2014</td>' : `
-        <td><input type="number" min="0" step="0.5" data-from="${esc(from)}" data-to="${esc(to)}" value="${esc(m[from]?.[to] ?? '')}" placeholder="${esc(def)}" aria-label="Minutes to change the setting from ${esc(from)} to ${esc(to)}"></td>`).join('')}</tr>`).join('')}
-      </tbody>`;
   }
 
   function renderDayScores() {
@@ -428,13 +430,12 @@
       : '<li class="hint">No presets saved.</li>';
   }
 
-  /* ---------- rendering: board ---------- */
-
   function render() {
     const result = state.result;
     $('#empty').hidden = Boolean(result);
     $('#board').hidden = !result;
     $('#undo').disabled = !state.history.length;
+    $('#export-actuals').disabled = !Object.keys(store.actuals || {}).length;
     $('#redo').disabled = !state.future.length;
     $('#reset-order').disabled = !state.manualOrder;
     if (!result) return;
@@ -444,7 +445,6 @@
     renderTable(result);
   }
 
-  /** Says, above the plan, what the shift assumes is on the machine, because it changes the plan. */
   function renderStartNote() {
     const st = state.start || { source: 'none' };
     const known = st.weight && state.settings.rules.some((r) => String(r.weight).toLowerCase() === st.weight);
@@ -475,14 +475,15 @@
       </div>
       <div class="stat">
         <div class="label">Estimated finish</div>
-        <div class="value">${E.formatClock(s.startTime, stats.plannedMinutes)}</div>
-        <div class="sub">from ${E.formatClock(s.startTime, 0)}</div>
+        <div class="value">${E.formatClock(s.startTime, E.withBreak(stats, stats.plannedMinutes))}</div>
+        <div class="sub">${stats.breakMinutes ? `includes a ${Math.round(stats.breakMinutes)} min break ${s.breakAfterHours > 0 ? `after ${s.breakAfterHours} h` : 'at mid-shift'} · ` : ''}from ${E.formatClock(s.startTime, 0)}</div>
       </div>
       <div class="stat">
         <div class="label">Jobs</div>
         <div class="value">${stats.scheduledJobs} <span class="sub">of ${stats.totalJobs}</span></div>
         <div class="sub">${plural(state.result.lines.length, 'line')}${unscheduled - blocked ? ` · ${unscheduled - blocked} left${s.fillShift ? ' (don’t fit)' : ''}` : ''}</div>
         ${blocked ? `<div class="sub alert" title="${esc(stats.blockedJobs.join(', '))}">${plural(blocked, 'job')} held back (no rule)</div>` : ''}
+        ${stats.heldLines ? `<div class="sub alert">${plural(stats.heldLines, 'line')} left out of planned jobs (no rule)</div>` : ''}
       </div>
       <div class="stat">
         <div class="label">Changes</div>
@@ -510,7 +511,7 @@
   }
 
   function dueChip(line) {
-    // The engine decides urgency in production days and accounts for long jobs; the chip just shows it.
+
     if (!line.dueKind) return '';
     const title = line.shiftsNeeded > 1 ? ` title="Needs about ${line.shiftsNeeded} shifts"` : '';
     return `<span class="due-chip ${line.dueKind}"${title}>${esc(line.dueLabel)}</span>`;
@@ -543,9 +544,9 @@
       <th class="num">#</th><th>Job</th>
       ${headers.map((h) => `<th>${esc(h)}</th>`).join('')}
       <th class="num" title="Speed the line runs at for this core">Run at</th>
-      <th class="num screen-only">Load min</th>
-      <th class="num" title="When the first core of this line goes on">Load</th>
-      <th class="num" title="When the last core of this line comes out">Out</th>
+      <th class="num screen-only" title="Minutes the loader spends feeding this line's cores (waiting is not included)">Run min</th>
+      <th class="num screen-only" title="When the first core of this line goes on">Load</th>
+      <th class="num screen-only" title="When the last core of this line comes out">Out</th>
       ${printActuals ? '<th class="print-only actual">Actual</th>' : ''}
       ${hasMixed ? '<th class="screen-only">Bottom</th>' : ''}
       <th class="screen-only">Why here</th>
@@ -576,8 +577,8 @@
         ${headers.map((h) => `<td>${esc(l.values[h])}</td>`).join('')}
         <td class="num">${esc(l.targetSpeed ?? '—')}</td>
         <td class="num screen-only">${l.minutes.toFixed(1)}</td>
-        <td class="num">${E.formatClock(start, l.startMinute)}</td>
-        <td class="num">${E.formatClock(start, l.outMinute)}</td>
+        <td class="num screen-only">${E.formatClock(start, E.withBreak(state.result.stats, l.startMinute))}</td>
+        <td class="num screen-only">${E.formatClock(start, E.withBreak(state.result.stats, l.outMinute))}</td>
         ${printActuals ? '<td class="print-only actual"></td>' : ''}
         ${bottom}
         <td class="why screen-only">${esc(E.explain(l))}</td>
@@ -590,7 +591,7 @@
       }
       return row;
     }).join('');
-    // Cores already run: listed under the plan so they can be un-ticked.
+
     if (result.doneLines.length) {
       const span = headers.length + 3;
       $('#tbody').insertAdjacentHTML('beforeend', `<tr class="done-head screen-only"><td colspan="${columnCount}">Done · ${plural(result.doneLines.length, 'core')} left out of the plan</td></tr>`
@@ -616,8 +617,6 @@
     for (const tr of document.querySelectorAll('#tbody tr[data-job]')) tr.hidden = Boolean(query) && !matching.has(tr.dataset.job);
   }
 
-  /* ---------- export / print ---------- */
-
   function exportExcel() {
     const rows = E.exportRows(state.result, state.sheet.headers, store.notes, state.settings.startTime);
     const wb = XLSX.utils.book_new();
@@ -626,12 +625,43 @@
     XLSX.writeFile(wb, `ezdes-schedule-${date}-${state.settings.day.toLowerCase()}.xlsx`);
   }
 
-  /* ---------- events ---------- */
+  function exportActuals() {
+    const rows = E.actualRows(store.actuals);
+    if (!rows.length) return;
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows), 'Plan vs actual');
+    XLSX.writeFile(wb, `ezdes-plan-vs-actual-${isoDate(new Date())}.xlsx`);
+  }
+
+  function saveBackup() {
+    store.settings = savedSettings();
+    const text = JSON.stringify({ ezdesBackup: 1, savedAt: new Date().toISOString(), data: store }, null, 1);
+    const url = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
+    const a = Object.assign(document.createElement('a'), { href: url, download: `ezdes-backup-${isoDate(new Date())}.json` });
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  function restoreBackup(file) {
+    if (!file) return;
+    file.text().then((text) => {
+      let parsed;
+      try { parsed = JSON.parse(text); } catch { parsed = null; }
+      const data = parsed && parsed.ezdesBackup === 1 && parsed.data && typeof parsed.data === 'object' ? parsed.data : null;
+      if (!data) { setStatus(`${file.name} is not an EZDES backup.`, true); return; }
+      if (!window.confirm('Replace everything saved in this browser with this backup?')) return;
+      const clean = Store.sanitize({ ...data, migratedLegacy: true });
+      if (!Store.save(clean)) { setStatus('Could not save the backup in this browser (storage blocked or full).', true); return; }
+      window.location.reload();
+    }).catch((error) => setStatus(`Could not read ${file.name}: ${error.message}`, true));
+  }
 
   function updateSetting(key, value) {
     state.settings[key] = value;
     persist();
-    recomputeSoon();
+    if (key === 'dateOrder') rebuildLines(); else recomputeSoon();
   }
 
   function wire() {
@@ -660,7 +690,7 @@
       state.settings.day = day;
       state.settings.planDate = nextDateFor(day);
       state.settings.runningWeight = 'auto';
-      // A new day means a new automatic order; pins are kept.
+
       setManualOrder(null);
       renderSettings();
     });
@@ -672,21 +702,20 @@
           : input.type === 'number' ? (input.value === '' ? '' : Number(input.value))
           : input.value;
         updateSetting(key, value);
-        // Line length and core pitch change which rule cells are typed and which are computed.
+
         if (key === 'lineLength' || key === 'corePitch') renderRules();
-        if (key === 'speedChangeMinutes') renderSpeedMatrix();
         if (key === 'printActuals') render();
       });
     }
     $('#planDate').addEventListener('change', (e) => {
       if (!e.target.value) { e.target.value = state.settings.planDate; return; }
       state.settings.planDate = e.target.value;
-      // Another date means another starting point on the machine.
+
       state.settings.runningWeight = 'auto';
       renderRunningWeight();
       const weekday = weekdayOf(e.target.value);
       if (weekday && weekday !== state.settings.day) {
-        // Picking a date on another weekday switches the day too, which starts a fresh automatic order.
+
         state.settings.day = weekday;
         persist();
         renderSettings();
@@ -732,26 +761,10 @@
       recompute();
     });
 
-    $('#speed-matrix').addEventListener('input', (e) => {
-      const { from, to } = e.target.dataset;
-      if (!from || !SAFE_KEY(from) || !SAFE_KEY(to)) return;
-      const m = state.settings.speedChangeMatrix = state.settings.speedChangeMatrix || {};
-      m[from] = m[from] || {};
-      if (e.target.value === '') delete m[from][to]; else m[from][to] = Number(e.target.value);
-      if (!Object.keys(m[from]).length) delete m[from];
-      persist();
-      recomputeSoon();
-    });
-    $('#clear-speed-matrix').addEventListener('click', () => {
-      state.settings.speedChangeMatrix = {};
-      renderSpeedMatrix();
-      persist();
-      recompute();
-    });
     $('#day-scores').addEventListener('input', (e) => {
       const { scoreDay, scoreRank } = e.target.dataset;
       if (!scoreDay) return;
-      // An empty box falls back to the default score for that cell.
+
       state.settings.dayScores[scoreDay][scoreRank] = e.target.value === '' ? '' : Number(e.target.value);
       persist();
       recomputeSoon();
@@ -774,7 +787,7 @@
       const name = $('#preset-name').value.trim();
       if (!name) return;
       store.presets[name] = { settings: savedSettings(), mapping: { ...state.mapping } };
-      Store.save(store);
+      saveStore();
       $('#preset-name').value = '';
       renderPresets();
     });
@@ -783,7 +796,7 @@
       const remove = e.target.closest('[data-preset-delete]')?.dataset.presetDelete;
       if (remove !== undefined) {
         delete store.presets[remove];
-        Store.save(store);
+        saveStore();
         renderPresets();
       }
       if (load !== undefined && store.presets[load]) {
@@ -791,7 +804,8 @@
         state.settings = freshSettings(preset.settings);
         if (state.sheet) {
           for (const [key, column] of Object.entries(preset.mapping || {})) {
-            if (column && state.sheet.headers.includes(column)) state.mapping[key] = column;
+            if (column === '' && key !== 'copper') state.mapping[key] = '';
+            else if (column && state.sheet.headers.includes(column)) state.mapping[key] = column;
           }
           renderMapping();
         }
@@ -808,6 +822,10 @@
     $('#reset-order').addEventListener('click', () => commit(() => { state.manualOrder = null; }));
     $('#print').addEventListener('click', () => window.print());
     $('#export').addEventListener('click', exportExcel);
+    $('#export-actuals').addEventListener('click', exportActuals);
+    $('#backup-save').addEventListener('click', saveBackup);
+    $('#backup-load').addEventListener('click', () => $('#backup-file').click());
+    $('#backup-file').addEventListener('change', (e) => { restoreBackup(e.target.files[0]); e.target.value = ''; });
     document.addEventListener('keydown', (e) => {
       if (!(e.ctrlKey || e.metaKey) || e.target.matches('input, textarea, select')) return;
       if (e.key.toLowerCase() === 'z' && !e.shiftKey) { e.preventDefault(); undo(); }
@@ -841,8 +859,15 @@
       if (e.target.matches('input[data-done]')) {
         commit(() => {
           const done = { ...(store.done || {}) };
-          if (e.target.checked) done[uid] = isoDate(new Date()); else delete done[uid];
+          const actuals = { ...(store.actuals || {}) };
+          const now = new Date();
+          const line = state.result?.lines.find((l) => l.uid === uid);
+          if (e.target.checked) {
+            done[uid] = isoDate(now);
+            if (line) actuals[uid] = { ...E.plannedSnapshot(state.result, line, state.settings.startTime, state.settings.planDate), doneDate: isoDate(now), doneClock: now.getHours() * 60 + now.getMinutes() };
+          } else { delete done[uid]; delete actuals[uid]; }
           store.done = done;
+          store.actuals = actuals;
         });
       }
       if (!e.target.matches('select[data-bottom]')) return;
@@ -914,8 +939,6 @@
       });
     });
   }
-
-  /* ---------- boot ---------- */
 
   wire();
   renderSettings();

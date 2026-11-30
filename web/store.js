@@ -1,24 +1,24 @@
-/*
- * Browser persistence for EZDES. One versioned key instead of a key per workbook, and every
- * access wrapped so private windows or blocked storage degrade to "nothing saved" instead of crashing.
- */
 (function (root) {
   'use strict';
 
   const KEY = 'ezdes:v3';
   const MAX_SAVED_ORDERS = 20;
+  const SCHEMA_VERSION = 3;
 
   const blank = () => ({
-    settings: null,      // last-used day, shift and rule settings
-    presets: {},         // name -> { settings, mapping }
-    mappings: {},        // header signature -> column mapping
-    notes: {},           // job key -> note text (follows the job into tomorrow's workbook)
-    pins: [],            // job keys
-    bottomImage: [],     // line uids
-    orders: {},          // "file::sheet" -> manual line order (uids)
-    firstSeen: {},       // job key -> 'YYYY-MM-DD' it first appeared in a loaded workbook (for waiting points)
-    planEnds: {},        // production date 'YYYY-MM-DD' -> weight that day's plan ends on (next shift's start)
+    settings: null,
+    presets: {},
+    mappings: {},
+    notes: {},
+    pins: [],
+    bottomImage: [],
+    orders: {},
+    firstSeen: {},
+    planEnds: {},
+    done: {},
+    actuals: {},
     migratedLegacy: false,
+    version: SCHEMA_VERSION,
   });
 
   function read(key) {
@@ -29,7 +29,6 @@
     try { return text ? JSON.parse(text) : fallback; } catch { return fallback; }
   }
 
-  /** Pulls presets, notes and pins out of the pre-rewrite storage keys once. */
   function migrateLegacy(data) {
     let keys = [];
     try { keys = Object.keys(localStorage); } catch { return; }
@@ -60,10 +59,24 @@
     data.migratedLegacy = true;
   }
 
+  const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+
+  function sanitize(data) {
+    for (const key of ['presets', 'mappings', 'notes', 'orders', 'firstSeen', 'planEnds', 'done', 'actuals']) {
+      if (!isObject(data[key])) data[key] = {};
+    }
+    for (const key of ['pins', 'bottomImage']) {
+      data[key] = Array.isArray(data[key]) ? data[key].filter((v) => typeof v === 'string') : [];
+    }
+    if (!isObject(data.settings)) data.settings = null;
+    data.migratedLegacy = Boolean(data.migratedLegacy);
+    data.version = SCHEMA_VERSION;
+    return data;
+  }
+
   function load() {
-    const data = { ...blank(), ...parse(read(KEY), {}) };
-    if (!data.firstSeen || typeof data.firstSeen !== 'object') data.firstSeen = {};
-    if (!data.planEnds || typeof data.planEnds !== 'object') data.planEnds = {};
+    const stored = parse(read(KEY), {});
+    const data = sanitize({ ...blank(), ...(isObject(stored) ? stored : {}) });
     if (!data.migratedLegacy) {
       migrateLegacy(data);
       save(data);
@@ -84,5 +97,5 @@
     }
   }
 
-  root.EzdesStore = { load, save };
+  root.EzdesStore = { load, save, sanitize };
 })(window);

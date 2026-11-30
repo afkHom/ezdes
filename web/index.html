@@ -19,6 +19,8 @@
     <button id="help-open" type="button">Help</button>
   </header>
 
+  <p id="save-warning" class="save-warning" role="alert" hidden>Changes could not be saved in this browser (storage is full or blocked). Settings, pins and done ticks will be lost when the page closes.</p>
+
   <div class="layout">
     <aside class="setup" aria-label="Schedule setup">
       <section class="card">
@@ -54,11 +56,19 @@
               <option value="strong">Strong priority</option>
             </select>
           </label>
+          <label class="field">Date order
+            <select id="dateOrder" data-setting="dateOrder" title="How slashed dates such as 01/02/2026 are read">
+              <option value="auto">Detect from workbook</option>
+              <option value="mdy">Month first (01/02 = Jan 2)</option>
+              <option value="dmy">Day first (01/02 = 1 Feb)</option>
+            </select>
+          </label>
         </div>
         <div class="field-grid">
           <label class="field">Shift hours <input id="shiftHours" data-setting="shiftHours" type="number" min="0.25" step="0.25"></label>
           <label class="field">Shift starts <input id="startTime" data-setting="startTime" type="time"></label>
           <label class="field" title="The line stops for breaks, so they come off the shift.">Breaks (min) <input id="breakMinutes" data-setting="breakMinutes" type="number" min="0" step="5"></label>
+          <label class="field" title="How many hours of work come before the break, for the clock times. Blank = the middle of the shift.">Break starts after (h) <input id="breakAfterHours" data-setting="breakAfterHours" type="number" min="0" step="0.25" placeholder="mid-shift"></label>
           <label class="field">Setup per job (min) <input id="setupMinutes" data-setting="setupMinutes" type="number" min="0" step="1"></label>
           <label class="field" title="Setting the diverters when a run of bottom-image cores (lighter side not clear) starts. Image cores are kept together so this is paid once per run.">Bottom image setup (min) <input id="imageChangeMinutes" data-setting="imageChangeMinutes" type="number" min="0" step="1"></label>
           <label class="field" title="Only the act of changing the speed setting once the line is clear. The wait for the line to clear is worked out per change from the weights and the direction.">Change speed setting (min) <input id="speedChangeMinutes" data-setting="speedChangeMinutes" type="number" min="0" step="1"></label>
@@ -92,10 +102,6 @@
           <button id="add-rule" type="button">Add weight</button>
           <button id="reset-rules" type="button">Restore defaults</button>
         </div>
-        <h3 class="sub-h">Changing the speed setting (min)</h3>
-        <p class="hint">Only the act of changing the setting, once the line is clear. Blank cells use “Change speed setting” above; fill in the pairs that take longer.</p>
-        <table id="speed-matrix" class="rules day-scores"></table>
-        <div class="row"><button id="clear-speed-matrix" type="button">Clear table</button></div>
       </details>
 
       <details class="card">
@@ -115,6 +121,16 @@
           <button type="submit">Save</button>
         </form>
         <ul id="presets" class="preset-list"></ul>
+      </details>
+
+      <details class="card">
+        <summary><h2>Backup</h2></summary>
+        <p class="hint">Everything saved in this browser (settings, presets, notes, pins, done ticks) in one file. Restoring replaces what is saved now.</p>
+        <div class="row">
+          <button id="backup-save" type="button">Save backup</button>
+          <button id="backup-load" type="button">Restore backup…</button>
+          <input id="backup-file" type="file" accept=".json,application/json" hidden>
+        </div>
       </details>
     </aside>
 
@@ -138,6 +154,7 @@
             <button id="reset-order" type="button" disabled>Reset order</button>
             <label class="radio" title="Adds an empty column to the printout for operators who write down actual times."><input id="printActuals" data-setting="printActuals" type="checkbox"> Blank “Actual” column when printing</label>
             <button id="print" type="button">Print</button>
+            <button id="export-actuals" type="button" title="Planned times beside the time each line was ticked done">Export plan vs actual</button>
             <button id="export" class="primary" type="button">Export Excel</button>
           </div>
         </div>
@@ -211,7 +228,7 @@
         <li>Breaks come off the shift length.</li>
       </ul>
       <h3>Storage</h3>
-      <p>Settings, presets, notes, pins and manual order live in this browser only.</p>
+      <p>Settings, presets, notes, pins and manual order live in this browser only. Use Backup to keep a copy in a file.</p>
     </div>
   </dialog>
 </body>

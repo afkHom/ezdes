@@ -11,8 +11,7 @@ import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-import server  # noqa: E402
-
+import server
 
 class ServerTest(unittest.TestCase):
     @classmethod
@@ -84,7 +83,7 @@ class ServerTest(unittest.TestCase):
             conn.close()
 
     def test_refuses_foreign_host_names(self):
-        # A DNS-rebinding page arrives with the attacker's own host name.
+
         for host in ["evil.example.com", "evil.example.com:8765", "attacker.net."]:
             self.assertEqual(self.request_with_host("/api/files", host)[0], 403, host)
             self.assertEqual(self.request_with_host("/", host)[0], 403, host)
@@ -132,7 +131,6 @@ class ServerTest(unittest.TestCase):
         finally:
             httpd.shutdown()
             httpd.server_close()
-
 
 if __name__ == "__main__":
     unittest.main()

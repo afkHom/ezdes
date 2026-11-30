@@ -8,8 +8,9 @@
     .pass { color: #0a7a52; } .fail { color: #b42318; font-weight: 700; }
     pre { margin: 2px 0 8px 20px; color: #b42318; }
   </style>
-  <!-- Serve the repository root (python -m http.server) and open /tests/engine.test.html -->
+
   <script src="../web/engine.js"></script>
+  <script src="../web/store.js"></script>
 </head>
 <body>
   <h1 id="summary">Running…</h1>
@@ -63,15 +64,27 @@
       eq(l.map((x) => x.heavy), ['2', '2', '2', 'h']);
       eq(l.map((x) => x.job), ['WO 5-1', 'WO 5-1', 'TN T9', 'Row 5']);
       ok(l[0].uid !== l[1].uid, 'duplicate lines get distinct uids');
-      eq(lines([['5-1-1', '1/2', 2]])[0].uid, l[0].uid, 'uid does not depend on row position');
+      eq(lines([['5-1-1', '1/2', 2], ['9-9-9', '1', 1]])[0].uid, lines([['9-9-9', '1', 1], ['5-1-1', '1/2', 2]])[1].uid, 'uid does not depend on row position');
+    });
+
+    test('identical-key rows keep their own uid when the sheet is reordered', () => {
+      const a = ['5-1-1', '2', 4, 'T1', '11/20/2026'];
+      const b = ['5-1-1', '2', 8, 'T1', '11/25/2026'];
+      const first = lines([a, b]);
+      const swapped = lines([b, a]);
+      const uidOf = (list, cores) => list.find((x) => x.cores === cores).uid;
+      eq(uidOf(first, 4), uidOf(swapped, 4), '4-core row keeps its uid');
+      eq(uidOf(first, 8), uidOf(swapped, 8), '8-core row keeps its uid');
+      ok(uidOf(first, 4) !== uidOf(first, 8), 'distinct');
+      eq(new Set(first.map((x) => x.uid)).size, 2, 'unique');
+      eq(lines([['7-7-7', '1', 1]])[0].uid, '7-7-7||1#1', 'a row with a unique key keeps the plain uid');
     });
 
     test('day score picks the shift: Monday light, Friday heavy; order inside is the quickest', () => {
       const l = lines([['20-1', '4', 1], ['10-1', 'h', 1]]);
       eq(order(E.buildSchedule(l, settings({ jobLimit: 1 }), {}, mapping)), ['10-1'], 'Monday picks light');
       eq(order(E.buildSchedule(l, settings({ day: 'Friday', jobLimit: 1 }), {}, mapping)), ['20-1'], 'Friday picks heavy');
-      // Both fit: 4 then h only waits for the etcher to clear (15 min) and ends on h's short travel;
-      // h then 4 waits for h to be fully out and ends on 4's 30 min travel. Same answer on any day.
+
       eq(order(E.buildSchedule(l, settings({ day: 'Friday' }), {}, mapping)), ['20-1', '10-1'], 'Friday');
       eq(order(E.buildSchedule(l, settings(), {}, mapping)), ['20-1', '10-1'], 'Monday too');
     });
@@ -84,8 +97,7 @@
     test('timing: first-core travel, same-weight carry-on, setup, speed changeover', () => {
       const l = lines([['1-1-1', '1', 3], ['1-1-2', '1', 2], ['2-2', '2', 1]]);
       const r = E.buildSchedule(l, settings(), {}, mapping);
-      // 2 first, then speeding up to 1 only waits for the etcher (10 + 10 − 0.83 = 19.17 min); the
-      // other way round waits for the 1 cores to be fully out (15 + 10 − 0.25) and ends on 2's travel.
+
       eq(order(r), ['2-2', '1-1-2', '1-1-1']);
       eq(r.lines.map((x) => Number(x.minutes.toFixed(2))), [5.83, 24.67, 0.75], 'loader minutes incl. setup and waits');
       eq(r.lines.map((x) => Number(x.outMinute.toFixed(2))), [25, 45.25, 46], 'last core out');
@@ -138,7 +150,7 @@
     });
 
     test('bottom-image cores are bunched so the diverters are set once', () => {
-      // Three jobs in weight 2: clear, image, clear, image (as listed). Run order bunches the images.
+
       const l = lines([['1-1', '1/2', 1], ['2-1', '1/2', 1], ['3-1', '2', 1], ['4-1', '1/2', 1]]);
       const image = [l[1].uid, l[3].uid];
       const r = E.buildSchedule(l, settings({ setupMinutes: 0, imageChangeMinutes: 10 }), { bottomImage: image }, mapping);
@@ -148,7 +160,7 @@
     });
 
     test('bottom-image run carries across a weight change when it can', () => {
-      // Monday: 1-block then 2-block. Image cores sit at the end of one and the start of the next.
+
       const l = lines([['1-1', 'h/1', 1], ['2-1', '1', 1], ['3-1', '1/2', 1], ['4-1', '2', 1]]);
       const r = E.buildSchedule(l, settings({ setupMinutes: 0, imageChangeMinutes: 10 }), { bottomImage: [l[0].uid, l[2].uid] }, mapping);
       eq(r.lines.map((x) => x.bottomImage), [false, true, true, false], `order ${order(r)}`);
@@ -188,8 +200,6 @@
       eq(row['Last core out'], E.formatClock('07:00', 20.5), 'out = last core loaded + travel');
     });
 
-    /* ---------- due dates ---------- */
-
     test('parseDueDate understands common formats and rejects junk', () => {
       const d = E.parseDueDate('2026-11-16');
       eq(E.parseDueDate('11/16/2026'), d, 'US');
@@ -199,6 +209,54 @@
       eq(E.parseDueDate('16 Nov 2026'), d, 'written');
       eq(E.parseDueDate('2026-11-16 08:00'), d, 'ISO with time');
       eq([E.parseDueDate(''), E.parseDueDate('soon'), E.parseDueDate('13/13/2026'), E.parseDueDate('2026-02-30')], [null, null, null, null], 'invalid');
+    });
+
+    test('date order: detected from rows that can only be read one way', () => {
+      const day = (s) => E.parseDueDate(s);
+      const dmy = lines([['1-1', '1', 1, '', '03/04/2026'], ['2-1', '1', 1, '', '25/04/2026']]);
+      eq(dmy[0].dueDay, E.parseDueDate('2026-04-03'), 'day-first column: 03/04 is 3 April');
+      eq(dmy[0].dueAmbiguous, false, 'settled by the other row');
+      const mdy = lines([['1-1', '1', 1, '', '03/04/2026'], ['2-1', '1', 1, '', '04/25/2026']]);
+      eq(mdy[0].dueDay, E.parseDueDate('2026-03-04'), 'month-first column: 03/04 is 4 March');
+      eq(mdy[0].dueAmbiguous, false, 'settled by the other row');
+      ok(day('03/04/2026') === mdy[0].dueDay, 'default parse stays month-first');
+    });
+
+    test('date order: an undecidable column is flagged, and a setting overrides it', () => {
+      const rows = [['1-1', '1', 1, '', '01/02/2026'], ['2-1', '1', 1, '', '05/05/2026']];
+      const guessed = lines(rows);
+      eq(guessed.map((l) => l.dueAmbiguous), [true, false], 'only 01/02 is ambiguous; 05/05 reads the same either way');
+      const checks = E.buildSchedule(guessed, settings(), {}, mapping).checks;
+      ok(checks[0].level === 'warning' && checks[0].text.includes('month-first or day-first'), checks[0].text);
+      const forced = E.buildLines(rows.map(([WO, Cu, Cores, TN, Due], i) => ({ sheetRow: i + 2, values: { WO, Cu, Cores, TN, Due } })), mapping, { dateOrder: 'dmy' });
+      eq(forced[0].dueDay, E.parseDueDate('2026-02-01'), 'forced day-first');
+      eq(forced.map((l) => l.dueAmbiguous), [false, false], 'no warning once the order is chosen');
+      eq(E.buildSchedule(forced, settings(), {}, mapping).checks.length, 0, 'no checks');
+    });
+
+    test('date order: a column mixing both styles is reported', () => {
+      const mixed = lines([['1-1', '1', 1, '', '25/04/2026'], ['2-1', '1', 1, '', '04/25/2026'], ['3-1', '1', 1, '', '01/02/2026']]);
+      eq(mixed.map((l) => l.dueAmbiguous), [false, false, true]);
+      const text = E.buildSchedule(mixed, settings(), {}, mapping).checks[0].text;
+      ok(text.includes('mixes both styles'), text);
+    });
+
+    test('sorting does not depend on the locale', () => {
+      const original = String.prototype.localeCompare;
+      const rows = [['1-1', '4', 1], ['2-1', '1', 1], ['3-1', 'h', 1], ['4-1', '2', 1], ['5-1', '3', 1]];
+      const run = () => order(E.buildSchedule(lines(rows), settings({ fillShift: true, shiftHours: 8 }), {}, mapping));
+      const normal = run();
+      String.prototype.localeCompare = function (other) { return -original.call(this, other); };
+      try { eq(run(), normal, 'a reversed locale changes nothing'); } finally { String.prototype.localeCompare = original; }
+    });
+
+    test('store: sanitize repairs damaged or old saved data', () => {
+      const S = window.EzdesStore;
+      const bad = S.sanitize({ settings: 'x', presets: [], notes: null, pins: ['a', 3, null], bottomImage: 'no', orders: 5, done: [], firstSeen: 'y', planEnds: undefined });
+      eq([bad.settings, bad.presets, bad.notes, bad.pins, bad.bottomImage, bad.orders, bad.done, bad.firstSeen, bad.planEnds, bad.version],
+        [null, {}, {}, ['a'], [], {}, {}, {}, {}, 3]);
+      const good = S.sanitize({ settings: { day: 'Friday' }, pins: ['WO 1-1'], done: { 'x#1': '2026-11-23' } });
+      eq([good.settings.day, good.pins, good.done['x#1']], ['Friday', ['WO 1-1'], '2026-11-23']);
     });
 
     test('autoMap prefers "Due date" over a generic "Date" column', () => {
@@ -214,8 +272,8 @@
     });
 
     const dueRows = [
-      ['10-1', 'h', 1, '', '2026-12-30'],   // light, not urgent: Monday's natural first pick
-      ['20-1', '4', 1, '', '2026-11-13'],   // heavy, overdue on 2026-11-16
+      ['10-1', 'h', 1, '', '2026-12-30'],
+      ['20-1', '4', 1, '', '2026-11-13'],
       ['30-1', '1', 1, '', ''],
     ];
     const planOn = (over = {}) => settings({ planDate: '2026-11-16', jobLimit: 1, ...over });
@@ -251,8 +309,6 @@
       eq(r.lines[0].daysLeft, null);
     });
 
-    /* ---------- scheduler logic ---------- */
-
     test('production days: weekends do not count, Saturday due means today', () => {
       const fri = E.parseDueDate('2026-11-13');
       eq(E.workDaysBetween(fri, E.parseDueDate('2026-11-16')), 1, 'Fri → Mon');
@@ -268,7 +324,7 @@
     });
 
     test('slack: a long job due next work day scores as due today', () => {
-      // 20 cores of weight 4 = 20 × 2.5 = 50 min of loading; a 0.5 h shift means it needs 2 shifts.
+
       const l = lines([['1-1', '4', 20, '', '2026-11-17'], ['2-1', '4', 1, '', '2026-11-17']]);
       const r = E.buildSchedule(l, settings({ planDate: '2026-11-16', shiftHours: 0.5 }), {}, mapping);
       const by = (wo) => r.lines.find((x) => x.wo === wo);
@@ -280,7 +336,7 @@
     test('a job spanning two weights runs straight through the change', () => {
       const l = lines([['9-1-1', 'h', 1], ['8-1', 'h', 1], ['9-1-2', '1', 1], ['7-1', '1', 1]]);
       const r = E.buildSchedule(l, settings(), {}, mapping);
-      // 1 then h is quicker (speeding up waits only for the etcher); 9-1 sits on both sides of the change.
+
       eq(order(r), ['7-1', '9-1-2', '9-1-1', '8-1']);
       eq(r.lines.map((x) => x.jobStart), [true, true, false, true], 'one setup per job');
       ok(r.lines[2].continuesJob, 'flagged as continuing');
@@ -290,12 +346,14 @@
       const l = lines([['1-1', '1', 1]]);
       const cold = E.buildSchedule(l, settings(), {}, mapping).lines[0];
       const same = E.buildSchedule(l, settings({ runningWeight: '1' }), {}, mapping).lines[0];
-      const other = E.buildSchedule(l, settings({ runningWeight: '4' }), {}, mapping).lines[0];
+      const other = E.buildSchedule(l, settings({ runningWeight: '4', runOn: true }), {}, mapping).lines[0];
+      const handover = E.buildSchedule(l, settings({ runningWeight: '4' }), {}, mapping).lines[0];
       eq([cold.minutes, cold.speedChangeMinutes, cold.outMinute], [5.25, 0, 20], 'cold start: setup, load, out after travel');
       eq([same.minutes, same.fromMachine], [5.25, true], 'same weight carries on');
-      // 4 (speed 10) → 1 (speed 45) is speeding up: wait for the last 4 core to clear the etcher
-      // (half of its 30 min travel) plus 10 min to change, less the 2.5 min interval already counted.
-      eq([other.minutes, other.speedChangeMinutes, other.clearWaitMinutes], [27.75, 22.5, 15], 'different weight');
+
+      eq([other.minutes, other.speedChangeMinutes, other.clearWaitMinutes], [27.75, 22.5, 15], 'different weight, line still running on');
+
+      eq([handover.minutes, handover.speedChangeMinutes, handover.clearWaitMinutes], [15.25, 10, 0], 'different weight, line clear');
     });
 
     test('machine state: the weight already running goes first when that is quicker', () => {
@@ -307,12 +365,11 @@
     });
 
     test('an overdue job runs first unless only minutes of other work go ahead of it', () => {
-      // Weight 4 is running. Finishing one 4 core first (7.5 min) then h ends at 40 min; h first then
-      // back to 4 ends at 80 min. The 7.5 min delay to the overdue h job is worth it.
+
       const plan = settings({ planDate: '2026-11-16', runningWeight: '4' });
       const short = lines([['1-1', '4', 1], ['2-1', 'h', 1, '', '2026-11-10']]);
       eq(order(E.buildSchedule(short, plan, {}, mapping)), ['1-1', '2-1'], 'short 4 job first');
-      // 60 cores of 4 first (2.5 h) would make the overdue job wait far too long.
+
       const long = lines([['1-1', '4', 60], ['2-1', 'h', 1, '', '2026-11-10']]);
       eq(order(E.buildSchedule(long, plan, {}, mapping)), ['2-1', '1-1'], 'overdue first');
     });
@@ -325,17 +382,17 @@
     });
 
     test('waiting jobs gain points and get into a full late-week shift', () => {
-      // Friday, room for one job: heavy 4 normally wins over light h.
+
       const l = lines([['10-1', 'h', 1], ['20-1', '4', 1]]);
       const friday = (firstSeen) => E.buildSchedule(l, settings({ day: 'Friday', planDate: '2026-11-20', jobLimit: 1 }), { firstSeen }, mapping);
       eq(order(friday({})), ['20-1'], 'fresh: heavy wins');
-      // h scores 10 on Friday, 4 scores 100: the light job needs the full +100 (10 work days) to win.
+
       eq(order(friday({ 'WO 10-1': '2026-11-10' })), ['20-1'], '8 days is not yet enough against the heaviest weight');
       const waited = friday({ 'WO 10-1': '2026-11-06', 'WO 20-1': '2026-11-20' });
       eq(order(waited), ['10-1'], 'light job waiting 10 work days gets in');
       eq([waited.lines[0].waitingDays, waited.lines[0].aging], [10, 100]);
       ok(E.explain(waited.lines[0]).includes('waiting 10 work days +100'), E.explain(waited.lines[0]));
-      // Planning next Monday (23rd) on Thursday the 19th: only days that have passed count.
+
       const ahead = (seen) => E.buildSchedule(l, settings({ planDate: '2026-11-23' }), { firstSeen: { 'WO 10-1': seen }, today: '2026-11-19' }, mapping)
         .lines.find((x) => x.wo === '10-1').waitingDays;
       eq(ahead('2026-11-19'), 0, 'seen today, planned ahead: no waiting yet');
@@ -347,12 +404,12 @@
     test('slowing down waits for the last core to be fully out; speeding up only until it clears the etcher', () => {
       const l = lines([['1-1', 'h', 1], ['2-1', '3', 1]]);
       const r2 = (x) => Number(x.toFixed(2));
-      // h then 3 (by hand): slowing down waits h's full 5 min travel + 10 min change − the 0.21 min interval.
+
       const hThen3 = { manualOrder: [l[0].uid, l[1].uid] };
       const down = E.buildSchedule(l, settings(), hThen3, mapping).lines[1];
       eq([down.wo, r2(down.speedChangeMinutes), down.clearWaitMinutes, down.changeDirection], ['2-1', 14.79, 5, 'down'], 'slowing down');
       ok(E.explain(down).includes('slowing down: last core fully out'), E.explain(down));
-      // 3 then h: speeding up waits until the last 3 core is out of the etcher: half of 25 min.
+
       const threeThenH = { manualOrder: [l[1].uid, l[0].uid] };
       const up = E.buildSchedule(l, settings(), threeThenH, mapping).lines[1];
       eq([up.wo, up.speedChangeMinutes, up.clearWaitMinutes, up.changeDirection], ['1-1', 21, 12.5, 'up'], 'speeding up');
@@ -407,7 +464,7 @@
     });
 
     test('run-on: with a following shift the last job may run over, at the speed the shift ends on', () => {
-      // 1 h shift: the first weight-4 job (out at 45 min) and the h core fit; the second 4 job does not.
+
       const l = lines([['1-1', '4', 5], ['2-1', '4', 5], ['3-1', 'h', 1]]);
       const base = settings({ day: 'Friday', fillShift: true, shiftHours: 1 });
       const plain = E.buildSchedule(l, base, {}, mapping);
@@ -419,23 +476,8 @@
       eq(r.stats.overMinutes, 0, 'not reported as over capacity');
     });
 
-    test('speed-setting change can be given per pair of weights', () => {
-      const l = lines([['1-1', 'h', 1], ['2-1', '3', 1]]);
-      const threeThenH = { manualOrder: [l[1].uid, l[0].uid] };
-      const base = E.buildSchedule(l, settings(), threeThenH, mapping).lines[1];
-      eq([base.settingMinutes, base.speedChangeMinutes], [10, 21], 'default: 12.5 clear + 10 - 1.5');
-      const matrix = { '3': { h: 25 }, h: { '3': 1 } };
-      const up = E.buildSchedule(l, settings({ speedChangeMatrix: matrix }), threeThenH, mapping).lines[1];
-      eq([up.settingMinutes, up.speedChangeMinutes], [25, 36], '3 -> h uses the pair: 12.5 + 25 - 1.5');
-      ok(E.explain(up).includes('25 min to change the setting'), E.explain(up));
-      const down = E.buildSchedule(l, settings({ speedChangeMatrix: matrix }), { manualOrder: [l[0].uid, l[1].uid] }, mapping).lines[1];
-      eq(Number(down.speedChangeMinutes.toFixed(2)), Number((5 + 1 - 12.5 / 60).toFixed(2)), 'h -> 3 uses its own cell');
-      const blank = E.buildSchedule(l, settings({ speedChangeMatrix: { '3': { h: '' } } }), threeThenH, mapping).lines[1];
-      eq(blank.settingMinutes, 10, 'blank cell falls back to the default');
-    });
-
     test('filling a shift with 6–7 speed blocks stays fast (one full order search, not one per job)', () => {
-      // This took about 2.7 s before the order found once was reused while filling the shift.
+
       const cfg = [['h/h', 80], ['1/1', 45], ['2/2', 24], ['3/3', 15], ['4/4', 10], ['1/1', 43], ['2/2', 22]];
       const m = { copper: 'Cu', wo: 'WO', speed: 'S' };
       const l = E.buildLines(Array.from({ length: 300 }, (_, i) => ({ sheetRow: i + 2, values: { WO: `${500 + i}-1-24`, Cu: cfg[i % 7][0], S: String(cfg[i % 7][1]) } })), m);
@@ -455,8 +497,12 @@
     test('jobs with a line that has no rule are held back, not timed as 0', () => {
       const l = lines([['1-1-1', '1', 1], ['1-1-2', '9', 1], ['2-1', '2', 1]]);
       const r = E.buildSchedule(l, settings(), {}, mapping);
-      eq(r.jobOrder, ['WO 2-1']);
-      eq(r.stats.blockedJobs, ['WO 1-1']);
+      eq(r.jobOrder.slice().sort(), ['WO 1-1', 'WO 2-1'], 'the work order is planned without its unruled line');
+      eq(r.lines.length, 2, 'two lines planned, the unruled one left out');
+      eq(r.stats.heldLines, 1);
+      eq(r.stats.blockedJobs, []);
+      const all = E.buildSchedule(lines([['3-1', '9', 1], ['2-1', '2', 1]]), settings(), {}, mapping);
+      eq(all.stats.blockedJobs, ['WO 3-1'], 'a job with no timeable line is held back');
     });
 
     test('pinned jobs are always kept in fill-shift mode', () => {
@@ -479,12 +525,210 @@
 
     test('checks: unmapped cores is a note; a sheet speed off the rule is a note too', () => {
       const l = E.buildLines([{ sheetRow: 4, values: { Cu: 'h/h', S: '80' } }, { sheetRow: 5, values: { Cu: '1/1', S: '50' } }], { copper: 'Cu', speed: 'S' });
-      const checks = E.buildSchedule(l, settings(), {}, { copper: 'Cu', speed: 'S' }).checks;
+      const checks = E.buildSchedule(l, settings(), {}, { copper: 'Cu', speed: 'S' }).checks.filter((c) => !/No WO or TN/.test(c.text));
       ok(checks[0].text.startsWith('No Number of cores column is mapped, so each row is timed as one core'), checks[0].text);
       eq(checks.length, 2, 'only the off-speed row');
       eq(checks[1].level, 'info');
       ok(checks[1].text.startsWith('Row 5: runs at 50 instead of the usual 45'), checks[1].text);
       eq(l[0].mixed, false, '"h/h" is one weight, not mixed');
+    });
+
+    const TODAY = '2026-11-23';
+    const rowsOf = (rows) => rows.map(([WO, Cu, Cores, Due = ''], i) => ({ sheetRow: i + 2, values: { WO, Cu, Cores: String(Cores), TN: '', Due } }));
+    const plan = (rows, over = {}, extra = {}) => {
+      const l = E.buildLines(rowsOf(rows), mapping, { today: TODAY });
+      return E.buildSchedule(l, settings({ planDate: TODAY, day: 'Monday', fillShift: true, setupMinutes: 0, speedChangeMinutes: 2, jobLimit: 7, ...over }), { today: TODAY, ...extra }, mapping);
+    };
+    const jobs = (r) => r.lines.map((l) => l.job).join(',');
+
+    test('due dates without a year read as the nearest year, never 2001', () => {
+      const ref = E.parseDueDate(TODAY);
+      for (const t of ['16-Nov', 'Mon 16-Nov', 'Nov 16', '16 Nov', 'Mon, 16 Nov']) {
+        eq(E.parseDueDate(t, 'mdy', ref), E.parseDueDate('2026-11-16'), t);
+      }
+      eq(E.parseDueDate('Jan 3', 'mdy', ref), E.parseDueDate('2027-01-03'), 'next January is next year');
+      eq(E.parseDueDate('Nov 16 2026', 'mdy', ref), E.parseDueDate('2026-11-16'));
+      const l = E.buildLines(rowsOf([['1-1', 'h', 5, '16-Nov']]), mapping, { today: TODAY });
+      ok(l[0].dueYearAssumed, 'flagged');
+      ok(E.buildSchedule(l, settings({ planDate: TODAY }), { today: TODAY }, mapping).checks.some((c) => /show no year/.test(c.text)), 'warned');
+    });
+
+    test('a job that waited long never outranks a job that is past due', () => {
+      const r = plan([['1-1', 'h', 2000], ['2-1', '4', 100, '11/13/2026']], {}, { firstSeen: { 'WO 1-1': '2026-10-01' } });
+      eq(r.lines[0].job, 'WO 2-1');
+    });
+
+    test('lateness is graded: 52 days late beats 1 day late when only one fits', () => {
+      const r = plan([['1-1', '4', 300, '11/22/2026'], ['2-1', '4', 300, '10/01/2026']], { shiftHours: 6 });
+      eq(jobs(r), 'WO 2-1');
+    });
+
+    test('a due-today job is planned when some order fits it', () => {
+      const r = plan([['104-1', '1', 18, '11/20/2026'], ['102-1', '2/2', 43, '11/23/2026']], { shiftHours: 1.145 });
+      eq(r.lines.length, 2, jobs(r));
+      eq(r.stats.overMinutes, 0);
+    });
+
+    test('pinned jobs survive the job limit when the shift is not being filled', () => {
+      const l = E.buildLines(rowsOf([['1-1', 'h', 5], ['2-1', '1', 5], ['3-1', '2', 5]]), mapping, { today: TODAY });
+      const r = E.buildSchedule(l, settings({ planDate: TODAY, fillShift: false, jobLimit: 1 }), { pins: ['WO 1-1', 'WO 2-1'], today: TODAY }, mapping);
+      eq(r.lines.length, 2);
+    });
+
+    test('an exact fit is not reported as over by rounding noise', () => {
+      const r = plan([['1-1', 'h', 2281]]);
+      eq(r.stats.overMinutes, 0);
+      eq(plan([['1-1', 'h', 1000], ['2-1', 'h', 1281]]).lines.length, 2, 'split exact fit');
+    });
+
+    test('the break shows on the clock after the middle of the shift', () => {
+      const r = plan([['1-1', 'h', 2304]], { breakMinutes: 30 });
+      eq(E.formatClock('07:00', E.withBreak(r.stats, 0)), E.formatClock('07:00', 0));
+      eq(E.withBreak(r.stats, r.stats.plannedMinutes), r.stats.plannedMinutes + 30);
+    });
+
+    test('cores and weights: decimal comma, thousands comma, 1.0 and 01 spellings', () => {
+      eq(E.parseNumber('1,5'), 1.5);
+      eq(E.parseNumber('1,234'), 1234);
+      eq(E.parseNumber('1,234.5'), 1234.5);
+      eq(E.weightParts('1.0').join(), '1');
+      eq(E.weightParts('01').join(), '1');
+      eq(E.weightParts('H/2.0').join(), 'h,2');
+      const l = E.buildLines(rowsOf([['1-1', 'h', '2.5'], ['2-1', 'h/x', 3]]), mapping, { today: TODAY });
+      eq(l[0].coresKnown, false, 'fractional cores are not accepted silently');
+      ok(l[1].oddWeight, '"h/x" is flagged');
+    });
+
+    test('a row keeps a way to follow its done tick when a twin row appears', () => {
+      const one = E.buildLines(rowsOf([['1-1', '2', 5]]), mapping, { today: TODAY });
+      const two = E.buildLines(rowsOf([['1-1', '2', 5], ['1-1', '2', 7]]), mapping, { today: TODAY });
+      ok(two[0].uid !== one[0].uid, 'the id changes once a twin exists');
+      eq(two[0].legacyUid, one[0].uid, 'the first row can find its old id');
+      eq(two[1].legacyUid, null);
+      eq(one[0].legacyUid, null, 'a unique row keeps its plain id');
+    });
+
+    test('rows with no WO or TN are flagged because their identity is the sheet row', () => {
+      const l = E.buildLines([{ sheetRow: 2, values: { Cu: 'h' } }], { copper: 'Cu' }, { today: TODAY });
+      ok(E.buildSchedule(l, settings({ planDate: TODAY }), {}, { copper: 'Cu' }).checks.some((c) => /No WO or TN/.test(c.text)));
+    });
+
+    test('tied jobs keep the same order whichever way the sheet is sorted', () => {
+      const rows = [['10-1', 'h', 5], ['20-1', 'h', 5], ['30-1', 'h', 5]];
+      const a = jobs(plan(rows));
+      const b = jobs(plan([...rows].reverse()));
+      const c = jobs(plan([rows[1], rows[2], rows[0]]));
+      eq([a, b, c], [a, a, a], 'same plan for any row order');
+      eq(a, 'WO 10-1,WO 20-1,WO 30-1', 'ties fall back to the job name');
+    });
+
+    test('a tie on score goes to the earlier due date before the sheet row', () => {
+      const r = plan([['10-1', 'h', 5, '2026-12-30'], ['20-1', 'h', 5, '2026-12-28']], { fillShift: false, jobLimit: 1 });
+      eq(jobs(r), 'WO 20-1', 'the earlier due date wins the single place');
+    });
+
+    test('a job longer than the shift is flagged when it is left out, and pinned it is planned', () => {
+
+      const rows = [['1-1', 'h', 5000], ['2-1', 'h', 20], ['3-1', 'h', 20]];
+      const r = plan(rows, { shiftHours: 8, jobLimit: 7 }, { pins: [] });
+      const flagged = r.checks.filter((c) => /longer than the/.test(c.text));
+      const big = E.buildLines(rowsOf(rows), mapping, { today: TODAY }).find((l) => l.cores === 5000).job;
+      ok(!r.jobOrder.includes(big), 'the oversized job is not ahead of the small ones');
+      eq(flagged.length, 1, 'left out and flagged');
+      eq(r.stats.oversizeJobs, [big]);
+      const pinned = plan(rows, { shiftHours: 8, jobLimit: 7 }, { pins: [big] });
+      ok(pinned.jobOrder.includes(big), 'pinning plans it');
+      eq(pinned.checks.filter((c) => /longer than the/.test(c.text)).length, 0);
+    });
+
+    test('an oversized job left out because something ranks first is reported', () => {
+      const rows = [['1-1', 'h', 20, '2026-11-20'], ['2-1', 'h', 20000]];
+      const r = plan(rows, { shiftHours: 4 });
+      eq(r.stats.oversizeJobs, ['WO 2-1']);
+      ok(r.checks.some((c) => /pin it to plan it on its own/.test(c.text)));
+    });
+
+    test('settings that cannot work are reported instead of planned on silently', () => {
+      const lv = (over) => E.settingsChecks(settings({ planDate: TODAY, ...over }));
+      eq(lv({}).filter((c) => c.level !== 'info').length, 0, 'normal settings are clean');
+      ok(lv({ shiftHours: '' }).some((c) => c.level === 'error' && /Shift length/.test(c.text)));
+      ok(lv({ shiftHours: -3 }).some((c) => c.level === 'error'));
+      ok(lv({ shiftHours: 8, breakMinutes: 500 }).some((c) => c.level === 'error' && /break/.test(c.text)));
+      ok(lv({ startTime: '25:99' }).some((c) => /Start time/.test(c.text)));
+      ok(lv({ speedChangeMinutes: -5 }).some((c) => /below 0/.test(c.text)));
+      ok(lv({ setupMinutes: 'abc' }).some((c) => /not a number/.test(c.text)));
+      ok(lv({ clearUpPercent: 150 }).some((c) => /between 0 and 100/.test(c.text)));
+      ok(lv({ fillShift: false, jobLimit: '' }).some((c) => /no limit/.test(c.text)));
+      ok(lv({ planDate: '2026-11-29' }).some((c) => /Sunday/.test(c.text)));
+      ok(lv({ rules: [] }).some((c) => c.level === 'error' && /no weight rules/.test(c.text)));
+      const dup = [...E.DEFAULT_RULES, { ...E.DEFAULT_RULES[0] }];
+      ok(lv({ rules: dup }).some((c) => /more than one rule/.test(c.text)));
+      ok(lv({ rules: [{ weight: 'h', speed: 0, firstMinutes: 5, nextSeconds: 30 }] }).some((c) => /no speed above 0/.test(c.text)));
+      ok(lv({ rules: [{ weight: 'h', speed: 30, firstMinutes: 5, nextSeconds: 0 }] }).some((c) => /0 seconds between cores/.test(c.text)));
+      ok(plan([['1-1', 'h', 5]], { shiftHours: 0 }).checks.some((c) => c.level === 'error'), 'reaches the plan checks');
+    });
+
+    test('many distinct speeds still plan quickly and give a valid order', () => {
+      const rows = [];
+      for (let i = 0; i < 60; i++) rows.push({ sheetRow: i + 2, values: { WO: `W${i}-1`, Cu: ['h', '1', '2', '3'][i % 4], Cores: '3', TN: '', Due: '', S: String(10 + (i % 25)) } });
+      const l = E.buildLines(rows, { ...mapping, speed: 'S' }, { today: TODAY });
+      const t0 = performance.now();
+      const r = E.buildSchedule(l, settings({ planDate: TODAY, fillShift: true, shiftHours: 200, setupMinutes: 0, speedChangeMinutes: 2, jobLimit: 7 }), { today: TODAY }, { ...mapping, speed: 'S' });
+      const ms = performance.now() - t0;
+      ok(r.lines.length >= 40, `planned ${r.lines.length}`);
+      eq(new Set(r.lines.map((x) => x.uid)).size, r.lines.length, 'no duplicate line');
+      ok(ms < 3000, `${Math.round(ms)} ms`);
+    });
+
+    test('plan versus actual: the plan is kept with the tick and exported as rows', () => {
+      const r = plan([['1-1', 'h', 10], ['2-1', 'h', 10]], { startTime: '07:00' });
+      const first = r.lines[0];
+      const snap = E.plannedSnapshot(r, first, '07:00', TODAY);
+      eq([snap.job, snap.position, snap.planDate], [first.job, 1, TODAY]);
+      ok(snap.plannedStart >= 420 && snap.plannedOut >= snap.plannedLastOn && snap.plannedLastOn >= snap.plannedStart, JSON.stringify(snap));
+      const rows = E.actualRows({
+        [first.uid]: { ...snap, doneDate: TODAY, doneClock: snap.plannedOut + 7 },
+        'late|x|h#1': { ...snap, job: 'late', doneDate: '2026-11-24', doneClock: 600 },
+      });
+      eq(rows.length, 2);
+      eq(rows[0]['Job'], first.job);
+      eq(rows[0]['Min after planned last core out'], 7, 'same day: gap is reported');
+      eq(rows[1]['Min after planned last core out'], '', 'ticked on another day: no gap');
+      ok(/^\d\d:\d\d$/.test(rows[0]['Planned first core on']), rows[0]['Planned first core on']);
+      eq(E.actualRows({}), []);
+    });
+
+    test('the break falls after the chosen hours of work, else in the middle', () => {
+      const mid = plan([['1-1', 'h', 5]], { shiftHours: 8, breakMinutes: 30 }).stats;
+      eq(mid.breakAtMinutes, 225, 'middle of the 450 working minutes');
+      const set = plan([['1-1', 'h', 5]], { shiftHours: 8, breakMinutes: 30, breakAfterHours: 2 }).stats;
+      eq([set.breakAtMinutes, E.withBreak(set, 100), E.withBreak(set, 130)], [120, 100, 160]);
+      eq(plan([['1-1', 'h', 5]], { shiftHours: 8, breakMinutes: 30, breakAfterHours: 20 }).stats.breakAtMinutes, 450, 'never later than the shift');
+    });
+
+    const GOLD_A = [['101-1', 'h', 12], ['102-1', '1', 20], ['103-1', '2', 15], ['104-1', '3', 10], ['105-1', '4', 8], ['106-1', 'h/h', 9], ['107-1', '1/2', 14], ['108-1', '3/4', 6], ['109-1', '2', 11], ['110-1', 'h', 7]];
+    const GOLD_B = [['201-1', 'h', 30, '2026-11-20'], ['202-1', '3', 25, '2026-11-23'], ['203-1', '1', 40, '2026-11-24'], ['204-1', '2', 35, '2026-12-10'], ['205-1', '4', 20], ['206-1', 'h', 18, '2026-11-27'], ['207-1', '2/2', 22]];
+    const gold = (rows, over = {}, extra = {}) => {
+      const l = E.buildLines(rowsOf(rows), mapping, { today: TODAY });
+      const pins = extra.pin != null ? [l[extra.pin].job] : [];
+      const r = E.buildSchedule(l, settings({ planDate: TODAY, day: 'Monday', fillShift: true, setupMinutes: 5, speedChangeMinutes: 10, jobLimit: 7, ...over }), { today: TODAY, pins }, mapping);
+      return { order: r.lines.map((x) => `${x.job.replace('WO ', '')}@${x.targetSpeed}`).join(' '), start: r.lines.map((x) => Number(x.startMinute.toFixed(1))), planned: Number(r.stats.plannedMinutes.toFixed(1)), left: r.stats.totalJobs - r.stats.scheduledJobs };
+    };
+
+    test('golden: ten mixed jobs with no dates', () => {
+      eq(gold(GOLD_A), { order: '108-1@10 105-1@10 104-1@15 107-1@24 109-1@24 103-1@24 102-1@45 110-1@80 101-1@80 106-1@80', start: [5, 25, 72.5, 113.5, 130.2, 144.3, 181, 208.3, 214.7, 222.2], planned: 228.9, left: 0 });
+    });
+
+    test('golden: overdue, due-today and future jobs', () => {
+      eq(gold(GOLD_B), { order: '201-1@80 206-1@80 202-1@15 204-1@24 207-1@24 205-1@10 203-1@45', start: [5, 16.3, 39.8, 103.3, 137.5, 190, 267.5], planned: 292.2, left: 0 });
+    });
+
+    test('golden: a pinned job goes first and the rest follows', () => {
+      eq(gold(GOLD_B, {}, { pin: 4 }), { order: '205-1@10 201-1@80 206-1@80 202-1@15 204-1@24 207-1@24 203-1@45', start: [5, 82.5, 93.8, 117.3, 180.8, 215, 257.5], planned: 282.2, left: 0 });
+    });
+
+    test('golden: starting on weight 3 shifts the whole plan by the setting change', () => {
+      eq(gold(GOLD_B, { runningWeight: '3' }), { order: '201-1@80 206-1@80 202-1@15 204-1@24 207-1@24 205-1@10 203-1@45', start: [15, 26.3, 49.8, 113.3, 147.5, 200, 277.5], planned: 302.2, left: 0 });
     });
 
     const failed = results.filter((r) => !r.ok);

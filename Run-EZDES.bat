@@ -1,5 +1,4 @@
 @echo off
-rem Folder holding the production workbooks. Leave empty to only use "Choose a workbook".
 set "EZDES_DATA_DIR="
 set "EZDES_PORT=8777"
 
